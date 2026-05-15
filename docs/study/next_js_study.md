@@ -154,3 +154,137 @@ layout
 
 - `/about` 페이지: `src/app/about/page.tsx` 만들면 끝
 - `/blog/[slug]`: `src/app/blog/[slug]/page.tsx`, `params`는 `Promise`로 받기
+
+---
+
+## 3챕터 — `03-layouts-and-pages.md`
+
+### Page 기본 규칙
+
+- `default export`여야 함 (named export 안 됨).
+- 함수 이름은 자유. `Page`든 `BlogPost`든 상관없음.
+- `async` 함수 가능 (Server Component라 가능 — 5챕터에서 다룸).
+
+### Layout 핵심 특성
+
+> **"Layouts preserve state, remain interactive, and do not rerender on navigation."**
+
+- 페이지 이동 시 **layout은 다시 안 그려짐**. input 값, 스크롤, 사이드바 상태 유지.
+- 서버 렌더링 기본값("매 요청마다 전체 다시")과 다른 부분.
+- App Router는 **layout + page 분리해서 page만 갈아끼움** = **Partial Rendering**.
+- 루트 레이아웃은 필수, `<html>`/`<body>`는 여기서만.
+
+### Nested Layouts — 폴더 중첩 = layout 중첩
+
+```
+app/
+  layout.tsx          ← RootLayout (모든 페이지)
+  page.tsx            → /
+  blog/
+    layout.tsx        ← BlogLayout (/blog/* 만)
+    page.tsx          → /blog
+    [slug]/page.tsx   → /blog/:slug
+```
+
+`/blog/hello` 렌더링 시 마트료시카:
+
+```
+RootLayout
+  └─ BlogLayout
+       └─ [slug]/page
+```
+
+`/blog` → `/blog/hello` 이동하면 두 레이아웃은 그대로, 본문만 바뀜.
+
+### Dynamic Segment + `params`
+
+```tsx
+export default async function BlogPostPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const post = await getPost(slug);
+}
+```
+
+- `params`는 **Promise** (Next.js 15+).
+- 함수도 **`async`** 여야 함.
+
+### `searchParams` — 쿼리스트링
+
+```tsx
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
+  const { category, page } = await searchParams;
+}
+```
+
+- `searchParams`도 **Promise**.
+- 쓰는 순간 그 페이지는 **dynamic rendering**으로 전환 (빌드 시 미리 못 그림).
+
+**언제 뭘 쓸까**
+
+| 상황                            | 도구                                              |
+| ------------------------------- | ------------------------------------------------- |
+| 쿼리 기반으로 **DB 데이터 로드** | `searchParams` prop (Server Component)            |
+| 클라이언트에서만 **필터링**     | `useSearchParams()` hook (Client Component)       |
+| 이벤트 핸들러에서 한 번 읽기    | `new URLSearchParams(window.location.search)`     |
+
+### `<Link>` — 페이지 이동의 정석
+
+```tsx
+import Link from 'next/link';
+<Link href="/blog/hello">읽기</Link>;
+```
+
+`<a>` 대신 `<Link>`를 쓰는 이유:
+
+- **Prefetching**: 화면에 보이는 링크의 페이지를 미리 다운로드 → 클릭 즉시 표시.
+- **Client-side transition**: 전체 리로드 없이 본문만 갈아끼움 → **layout 보존**.
+
+`<a href>`를 쓰면 전체 리로드 발생, layout이 다시 그려짐.
+
+프로그래매틱 라우팅은 `useRouter()` 훅.
+
+### `PageProps` / `LayoutProps` — 타입 자동 생성 (Next.js 16 신기능)
+
+```tsx
+// app/blog/[slug]/page.tsx
+export default async function Page(props: PageProps<'/blog/[slug]'>) {
+  const { slug } = await props.params; // slug: string 자동 추론
+}
+```
+
+```tsx
+// app/dashboard/layout.tsx
+export default function Layout(props: LayoutProps<'/dashboard'>) {
+  return <section>{props.children}</section>;
+}
+```
+
+- **글로벌 타입**, import 불필요.
+- `next dev` / `next build` / `next typegen` 실행 시 생성.
+- 정적 라우트는 `params`가 `{}`.
+
+### 백엔드 비유 (3챕터 추가분)
+
+| 개념              | Spring 비유                                       |
+| ----------------- | ------------------------------------------------- |
+| Layout 보존       | 세션 유지하면서 응답 일부만 바꿈 (HTMX 느낌)      |
+| `params` (Promise)| `@PathVariable`인데 비동기                        |
+| `searchParams`    | `@RequestParam` (비동기)                          |
+| `<Link>`          | prefetch + 부분 리렌더가 되는 똑똑한 `<a>`        |
+| Dynamic rendering | 매 요청마다 서버에서 만듦                         |
+| Static rendering  | 빌드 시점에 HTML 캐싱                             |
+
+### 실습 메모 (3챕터)
+
+- `src/app/blog/layout.tsx` — `/blog/*` 공통 헤더 (마운트 한 번, 페이지 이동 시 보존)
+- `src/app/blog/page.tsx` — 목록 페이지, `<Link>`로 동적 라우트 진입
+- `src/app/blog/[slug]/page.tsx` — `params` Promise 패턴 적용
+- 확인 포인트: `/blog` → `/blog/hello` 이동 시 "📚 블로그" 헤더가 깜빡이지 않음. 새로고침하면 전체 리렌더.

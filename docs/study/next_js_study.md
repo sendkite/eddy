@@ -288,3 +288,151 @@ export default function Layout(props: LayoutProps<'/dashboard'>) {
 - `src/app/blog/page.tsx` — 목록 페이지, `<Link>`로 동적 라우트 진입
 - `src/app/blog/[slug]/page.tsx` — `params` Promise 패턴 적용
 - 확인 포인트: `/blog` → `/blog/hello` 이동 시 "📚 블로그" 헤더가 깜빡이지 않음. 새로고침하면 전체 리렌더.
+
+---
+
+## 4챕터 — `04-linking-and-navigating.md`
+
+### 핵심 질문
+
+> "서버 렌더링인데 왜 즉시 반응하는 것처럼 느껴지는가"
+
+답 = 4가지 메커니즘이 겹쳐서 동작하기 때문. 그리고 이 메커니즘들이 깨지면 다시 느려짐.
+
+### 4가지 메커니즘
+
+#### ① Server Rendering — 언제 만드는가
+
+- **Prerendering**: 빌드 시점에 만들어 캐시 (정적).
+- **Dynamic Rendering**: 요청 시 만듦 (동적).
+- `searchParams`, 쿠키, 헤더 읽으면 자동 dynamic 전환.
+
+#### ② Prefetching — 미리 가져옴
+
+- `<Link>`가 뷰포트에 보이거나 hover하면 백그라운드 로드.
+- Static 라우트: 전체 prefetch.
+- Dynamic 라우트: **건너뜀** (또는 `loading.tsx`만 prefetch).
+
+#### ③ Streaming — 준비된 부분부터 청크로 보냄
+
+- HTTP chunked encoding 같은 개념.
+- 도구: **`loading.tsx`** → Next.js가 자동으로 `<Suspense>`로 감쌈.
+- 결과:
+  - 클릭 즉시 layout + `loading.tsx` 표시
+  - 본문은 서버에서 준비되는 대로 스트림으로 들어옴
+- `loading.tsx`가 있으면 동적 라우트도 **부분 prefetch** 가능 (layout + loading 미리 가져옴).
+
+#### ④ Client-side Transition — 풀 리로드 없이
+
+- `<Link>` 클릭 시 layout 유지, 본문만 갈아끼움.
+- 스크롤 자동으로 위로 이동.
+- sticky/fixed 헤더 있으면 CSS `scroll-padding-top` 보정 필요.
+
+### 빠름이 깨지는 5가지 케이스
+
+#### (1) 동적 라우트인데 `loading.tsx` 없음
+
+→ 클릭 후 서버 응답 올 때까지 화면 그대로. 멈춘 느낌.
+
+**해결**: 동적 라우트마다 `loading.tsx` 추가.
+
+```tsx
+// app/blog/[slug]/loading.tsx
+export default function Loading() {
+  return <p>로딩 중…</p>;
+}
+```
+
+#### (2) 동적 세그먼트인데 `generateStaticParams` 없음
+
+빌드 시점에 미리 만들 수 있는 페이지 목록을 알려주는 함수.
+
+```tsx
+export async function generateStaticParams() {
+  const posts = await fetch('https://.../posts').then((r) => r.json());
+  return posts.map((post) => ({ slug: post.slug }));
+}
+```
+
+→ 빌드 시점에 N개 페이지를 정적으로 미리 만듦 → prefetch 가능 + 즉시 표시.
+→ 정적 사이트 생성기(Jekyll/Hugo) 비슷.
+
+#### (3) 느린 네트워크
+
+prefetch가 클릭 전에 못 끝남. `loading.tsx`도 못 뜸.
+
+**해결**: `useLinkStatus()` 훅으로 즉시 시각 피드백.
+
+```tsx
+'use client';
+import { useLinkStatus } from 'next/link';
+
+export default function LoadingIndicator() {
+  const { pending } = useLinkStatus();
+  return <span className={pending ? 'is-pending' : ''} />;
+}
+```
+
+#### (4) 프리페치 끄고 싶을 때
+
+링크 수백 개(인피니트 스크롤) → 다 prefetch하면 자원 낭비.
+
+```tsx
+<Link prefetch={false} href="/blog">...</Link>
+```
+
+hover 시에만 프리페치 패턴도 가능:
+
+```tsx
+<Link
+  href={href}
+  prefetch={active ? null : false}
+  onMouseEnter={() => setActive(true)}
+/>
+```
+
+#### (5) Hydration 안 끝남
+
+`<Link>`는 Client Component → JS 다운되고 hydrate되어야 prefetch 시작. 초기 번들이 크면 늦어짐.
+
+**해결**: `@next/bundle-analyzer`로 큰 의존성 제거, 로직을 서버로 이동.
+
+### `window.history` 그대로 써도 됨
+
+URL은 바꾸고 싶지만 navigation은 안 일으키고 싶을 때 (정렬·필터 등).
+
+```tsx
+'use client';
+import { useSearchParams } from 'next/navigation';
+
+function SortProducts() {
+  const searchParams = useSearchParams();
+  function update(order: string) {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('sort', order);
+    window.history.pushState(null, '', `?${params.toString()}`);
+  }
+}
+```
+
+- `pushState`: 뒤로가기 가능
+- `replaceState`: 뒤로가기 불가 (locale 스위치 같은 데)
+- Next.js 라우터와 통합 → `usePathname`/`useSearchParams`가 자동 동기화.
+
+### 백엔드 비유 (4챕터 추가분)
+
+| 개념                     | 백엔드 비유                              |
+| ------------------------ | ---------------------------------------- |
+| Prerendering             | 정적 사이트 생성 (Jekyll/Hugo)           |
+| Dynamic rendering        | 일반 서버 렌더링                         |
+| Prefetching              | 캐시 워밍 (예측해서 미리 캐싱)           |
+| Streaming                | HTTP chunked / SSE처럼 부분 응답         |
+| `loading.tsx`            | "처리 중" 응답 먼저 보내고 본문 따로     |
+| `generateStaticParams`   | DB 보고 빌드 시 N개 페이지 미리 생성     |
+| Client-side transition   | 전체 다시 안 하고 부분 갱신 (HTMX 느낌)  |
+
+### 실습 메모 (4챕터, 다음에 직접 해볼 것)
+
+- A. `src/app/blog/[slug]/loading.tsx` 추가 + 페이지에 인위적 1.5초 지연 → streaming 체감
+- B. `src/app/blog/[slug]/page.tsx`에 `generateStaticParams` 추가 → `npm run build` 출력에서 정적 생성 확인
+- 우리 `[slug]`는 케이스 #1, #2에 모두 해당함
